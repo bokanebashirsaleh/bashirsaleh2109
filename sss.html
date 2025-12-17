@@ -1,0 +1,146 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Mini POS</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body { font-family: Arial, sans-serif; margin: 12px; }
+    .products { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
+    .card { border:1px solid #ddd; padding:8px; width:140px; border-radius:6px; }
+    .order { margin-top:12px; }
+    table { width:100%; border-collapse:collapse; }
+    td, th { padding:6px; border-bottom:1px solid #eee; text-align:left; }
+    .totals { margin-top:8px; }
+    button { padding:6px 10px; border-radius:6px; }
+  </style>
+</head>
+<body>
+  <h2>Mini POS</h2>
+  <div id="productArea">Loading products...</div>
+
+  <h3>Order</h3>
+  <div class="order">
+    <table id="orderTable">
+      <thead><tr><th>Item</th><th>Qty</th><th>Price</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+
+    <div class="totals">
+      <label>Tax (%) <input id="tax" type="number" value="0" min="0" style="width:60px"></label>
+      <label style="margin-left:8px">Discount (%) <input id="discount" type="number" value="0" min="0" style="width:60px"></label>
+      <div style="margin-top:8px">
+        <strong>Subtotal:</strong> <span id="subtotal">₦0.00</span><br>
+        <strong>Total:</strong> <span id="total">₦0.00</span>
+      </div>
+      <div style="margin-top:8px">
+        <button id="payBtn">Save & Print Receipt</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // helper: format kobo integer to Naira string
+    function fmt(kobo) {
+      return '₦' + (kobo/100).toFixed(2);
+    }
+
+    let products = [];
+    let order = [];
+
+    async function loadProducts() {
+      const res = await fetch('/api/products');
+      products = await res.json();
+      const area = document.getElementById('productArea');
+      area.innerHTML = '';
+      const cont = document.createElement('div'); cont.className='products';
+      products.forEach(p => {
+        const c = document.createElement('div'); c.className='card';
+        c.innerHTML = `<div><strong>${p.name}</strong></div>
+                       <div>${fmt(p.price)}</div>
+                       <div style="margin-top:6px"><button onclick="addToOrder(${p.id})">Add</button></div>`;
+        cont.appendChild(c);
+      });
+      area.appendChild(cont);
+    }
+
+    function addToOrder(productId) {
+      const p = products.find(x => x.id === productId);
+      const existing = order.find(i => i.product_id === productId);
+      if (existing) existing.qty += 1;
+      else order.push({ product_id: p.id, name: p.name, price: p.price, qty: 1 });
+      renderOrder();
+    }
+
+    function renderOrder() {
+      const tbody = document.querySelector('#orderTable tbody');
+      tbody.innerHTML = '';
+      order.forEach((it, idx) => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td>${it.name}</td>
+                        <td><input type="number" value="${it.qty}" min="1" onchange="updateQty(${idx}, this.value)" style="width:60px"></td>
+                        <td>${fmt(it.price * it.qty)}</td>
+                        <td><button onclick="removeItem(${idx})">Remove</button></td>`;
+        tbody.appendChild(tr);
+      });
+      updateTotals();
+    }
+
+    function updateQty(idx, val) {
+      order[idx].qty = Math.max(1, parseInt(val));
+      renderOrder();
+    }
+
+    function removeItem(idx) {
+      order.splice(idx,1);
+      renderOrder();
+    }
+
+    function updateTotals() {
+      const subtotal = order.reduce((s, it) => s + (it.price * it.qty), 0);
+      const taxPct = parseFloat(document.getElementById('tax').value) || 0;
+      const discPct = parseFloat(document.getElementById('discount').value) || 0;
+      const tax = Math.round(subtotal * (taxPct/100));
+      const discount = Math.round(subtotal * (discPct/100));
+      const total = subtotal + tax - discount;
+      document.getElementById('subtotal').textContent = fmt(subtotal);
+      document.getElementById('total').textContent = fmt(total);
+    }
+
+    document.getElementById('tax').addEventListener('input', updateTotals);
+    document.getElementById('discount').addEventListener('input', updateTotals);
+
+    async function saveSale() {
+      if (order.length === 0) return alert('Order is empty');
+      const tax = parseFloat(document.getElementById('tax').value) || 0;
+      const discount = parseFloat(document.getElementById('discount').value) || 0;
+      const payload = {
+        items: order.map(o => ({ product_id: o.product_id, qty: o.qty, price: o.price })),
+        tax,
+        discount,
+        staff: 'reception1'
+      };
+      const res = await fetch('/api/sales', {
+        method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (data.saleId) {
+        // open receipt window
+        window.open(`/api/sales/${data.saleId}`, '_blank');
+        // For simplicity, just clear order
+        order = [];
+        renderOrder();
+        alert('Sale saved (id: ' + data.saleId + '). Receipt opened in new tab.');
+      } else {
+        alert('Error saving sale: ' + (data.error || 'unknown'));
+      }
+    }
+
+    document.getElementById('payBtn').addEventListener('click', saveSale);
+
+    // offering a simple viewer for receipt (GET /api/sales/:id returns JSON).
+    // For better printing you can create a /receipt/:id route to render printable HTML.
+    loadProducts();
+  </script>
+</body>
+</html>
